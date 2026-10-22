@@ -60,7 +60,7 @@ in server logs, so read them only from robots.txt.
    each bot's user-agent string. A 403, 429 or challenge page while the normal browser fetch
    works suggests a firewall or CDN rule (Cloudflare's "Block AI bots" toggle is common).
    This test is **not proof**, because firewalls verify real bots by IP, and our request
-   comes from this Mac. Report it as "possibly blocked by firewall — check the CDN's bot
+   comes from your own machine. Report it as "possibly blocked by firewall — check the CDN's bot
    settings", never as a confirmed block.
 
 ## llms.txt

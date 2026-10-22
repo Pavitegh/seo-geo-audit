@@ -1,10 +1,12 @@
 {
-  "agency_name": "",
+  "agency_name": "Your Agency Ltd",
+  "about": "One sentence on what you do, shown on the back page next to your contact details.",
   "website": "",
   "email": "",
   "phone": "",
+  "address": "",
   "logo": "",
-  "primary": "#1F3A5F",
-  "accent": "#2F80ED",
+  "ink": "#0E1726",
+  "accent": "#F04E23",
   "page_size": "Letter"
 }

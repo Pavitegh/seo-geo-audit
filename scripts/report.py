@@ -1,4 +1,4 @@
-"""Build the technical report (markdown) and the client report (HTML -> PDF).
+"""Build the technical report (markdown, for you) and the client brief (HTML -> PDF).
 
     python3 report.py <audit_dir> [--no-pdf]
 
@@ -6,13 +6,13 @@ Reads business.json, scores.json, findings.json and, when present, narrative.jso
 presence.json, queries.json, ai_mentions.json, ai_review.json, crawl.json, speed.json,
 plus config/brand.json from the skill. Writes report.md, report.html and report.pdf.
 
-narrative.json is Claude's plain-English layer (headline, summary, strengths, top actions,
-roadmap). Without it the report falls back to an automatic ranking of the findings, which is
-serviceable but generic, so write the narrative for anything a client will see.
+report.md is the full technical record: every check, affected URLs, raw AI results.
+report.pdf is the short client brief laid out by brief.py, branded from config/brand.json.
+narrative.json supplies the judgement for both (see references/report-client.md). Without it
+the brief falls back to automatic choices, which work but read generic.
 """
 
 import html
-import math
 import os
 import re
 import sys
@@ -23,55 +23,14 @@ sys.path.insert(0, HERE)
 from checks import SEVERITY_WEIGHT, UNBRANDED, effective  # noqa: E402
 from common import digits, html_to_pdf, known_phones, load_json, today  # noqa: E402
 from mentions import norm  # noqa: E402
+import brief  # noqa: E402
 
 SKILL = os.path.dirname(HERE)
 E = html.escape
 ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude"}
 KIND_NAMES = {"discovery": "Finding a business", "problem": "Solving a problem", "comparison": "Comparing options",
               "brand": "About the business", "facts": "Business facts"}
-STATUS_WORD = {"fail": "Problem", "warn": "Needs attention", "pass": "Good", "unknown": "Not checked", "na": "n/a", "info": "Note"}
-PILLAR_DESC = {
-    "SEO": "Can Google and Bing find, crawl and rank the site?",
-    "AEO": "Is the content shaped so answer boxes and voice assistants can lift a direct answer?",
-    "GEO": "Can AI assistants read the site and understand exactly who the business is?",
-    "PRESENCE": "Do the listings, reviews and mentions AI relies on exist and agree?",
-    "AI": "When people ask ChatGPT, Gemini and Claude, is the business actually named?",
-}
 EFFORT_COST = {"low": 1, "medium": 2, "high": 3}
-# For questions that name the business, being mentioned proves nothing; what matters is whether
-# the answer got the business right. These labels replace the tick for those rows.
-ACCURACY_CELL = {"correct": ("yes", "✓ correct"), "partly wrong": ("partial", "~ partly wrong"),
-                 "wrong": ("no", "✗ wrong"), "doesn't know": ("no", "✗ didn't know")}
-GLOSSARY = [
-    ("SEO, search engine optimisation", "Making a site easy for Google and Bing to find, understand and rank in normal search results."),
-    ("AEO, answer engine optimisation", "Shaping content into clear questions and direct answers so featured snippets, voice assistants and AI Overviews can quote it."),
-    ("GEO, generative engine optimisation", "Making sure AI assistants like ChatGPT, Gemini and Claude can read the site, trust it, and recommend the business by name."),
-    ("Structured data (schema)", "Hidden code that states facts (name, address, hours, services, FAQs) in a format machines read without guessing."),
-    ("Google Business Profile", "The free listing that powers the business's appearance on Google Maps and in local results."),
-    ("NAP", "Name, address and phone. They must match everywhere so engines are sure they're looking at one business."),
-    ("Crawler / bot", "Software that reads web pages for a search engine or AI company. robots.txt tells each one what it may read."),
-    ("Core Web Vitals", "Google's measures of loading speed (LCP), responsiveness (INP) and visual stability (CLS)."),
-]
-
-
-def color_for(score):
-    if score is None:
-        return "var(--unknown)"
-    return "var(--pass)" if score >= 75 else ("var(--warn)" if score >= 50 else "var(--fail)")
-
-
-def ring(score, size=150, stroke=13):
-    r = (size - stroke) / 2
-    circ = 2 * math.pi * r
-    frac = (score or 0) / 100
-    label = "—" if score is None else str(score)
-    return (f'<svg class="ring" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
-            f'<circle cx="{size/2}" cy="{size/2}" r="{r}" fill="none" stroke="#e3e7ec" stroke-width="{stroke}"/>'
-            f'<circle cx="{size/2}" cy="{size/2}" r="{r}" fill="none" stroke="{color_for(score)}" stroke-width="{stroke}" '
-            f'stroke-linecap="round" stroke-dasharray="{circ * frac:.1f} {circ:.1f}" transform="rotate(-90 {size/2} {size/2})"/>'
-            f'<text x="50%" y="50%" text-anchor="middle" dominant-baseline="central" font-size="{size*0.3:.0f}" '
-            f'font-weight="750" fill="#1F3A5F">{label}</text>'
-            f'<text x="50%" y="{size*0.72:.0f}" text-anchor="middle" font-size="{size*0.075:.0f}" fill="#5b6573">out of 100</text></svg>')
 
 
 def auto_actions(findings, n=10):
@@ -138,7 +97,9 @@ class Report:
         self.review = {(r["engine"], r["qid"]): r for r in (j("ai_review.json", {}) or {}).get("answers", [])}
         self.crawl = j("crawl.json")
         self.speed = j("speed.json")
-        self.brand = load_json(os.path.join(SKILL, "config", "brand.json")) or load_json(os.path.join(SKILL, "config", "brand.example.json"), {})
+        self.brand = load_json(os.path.join(SKILL, "config", "brand.json")) or {}
+        self.skill_dir = SKILL
+        self.jargon = []
         self.actions = self.narr.get("top_actions") or auto_actions(self.findings)
         self.road = self.narr.get("roadmap") or auto_roadmap(self.actions)
 
@@ -231,219 +192,17 @@ class Report:
         return "\n".join(L)
 
     # ------------------------------------------------------------------ html
-    def html(self):
-        b, s, br = self.biz, self.scores, self.brand
-        css = open(os.path.join(HERE, "templates", "client.css"), encoding="utf-8").read()
-        css = css.replace("var(--page-size, Letter)", br.get("page_size") or "Letter")
-        footer = f"{br.get('agency_name') or ''}  ·  {b['name']} audit  ·  {self.find['generated']}".strip(" ·")
-        css = css.replace('var(--footer-left, "")', '"' + footer.replace('"', "'") + '"')
-        if br.get("primary"):
-            css = css.replace("--primary: #1F3A5F;", f"--primary: {br['primary']};")
-        if br.get("accent"):
-            css = css.replace("--accent: #2F80ED;", f"--accent: {br['accent']};")
-        parts = [self.cover(), self.summary(), self.scorecards()]
-        if self.ment:
-            parts.append(self.ai_section())
-        if self.pres:
-            parts.append(self.presence_section())
-        parts += [self.findings_section(), self.plan_section(), self.glossary()]
-        tpl = open(os.path.join(HERE, "templates", "client.html"), encoding="utf-8").read()
-        return (tpl.replace("{{title}}", E(f"{b['name']} · Search & AI visibility audit"))
-                   .replace("{{css}}", css).replace("{{body}}", "\n".join(parts)))
-
-    def cover(self):
-        b, s, br = self.biz, self.scores, self.brand
-        logo = ""
-        if br.get("logo"):
-            lp = br["logo"] if os.path.isabs(br["logo"]) else os.path.join(SKILL, "config", br["logo"])
-            if os.path.exists(lp):
-                logo = f'<img src="file://{E(lp)}" alt="">'
-        pills = "".join(f'<div class="pill"><div class="n" style="color:{color_for(x["score"])}">'
-                        f'{x["score"] if x["score"] is not None else "—"}</div><div class="l">{E(x["name"])}</div></div>'
-                        for x in s["pillars"].values())
-        loc = ", ".join(x for x in (b.get("city"), b.get("region")) if x)
-        fails = sum(1 for f in self.findings if f["status"] == "fail")
-        warns = sum(1 for f in self.findings if f["status"] == "warn")
-        verdict = self.narr.get("headline") or f"{fails} problems and {warns} items needing attention across search, answers, AI readiness, listings and live AI answers."
-        prepared = " · ".join(x for x in (br.get("agency_name"), br.get("website"), br.get("email")) if x)
-        return f"""<section class="cover">
-  <div class="brand">{logo}<span>{E(br.get('agency_name') or '')}</span></div>
-  <div class="title"><div class="eyebrow">Search &amp; AI visibility audit</div>
-    <h1>{E(b['name'])}</h1>
-    <div class="biz">{E(b.get('website') or 'No website yet')}{(' · ' + E(loc)) if loc else ''}</div></div>
-  <div class="scorebox">{ring(s['overall']['score'])}
-    <div class="verdict"><b>Grade {E(s['overall']['grade'] or '—')} · {E(s['overall']['label'])}</b>{E(verdict)}</div></div>
-  <div class="pills">{pills}</div>
-  <div class="meta"><span>Prepared {E(self.find['generated'])}{(' by ' + E(prepared)) if prepared else ''}</span>
-    <span>{E(br.get('phone') or '')}</span></div>
-</section>"""
-
-    def summary(self):
-        n = self.narr
-        paras = "".join(f"<p>{E(p)}</p>" for p in n.get("summary", []))
-        if not paras:
-            fails = sum(1 for f in self.findings if f["status"] == "fail")
-            warns = sum(1 for f in self.findings if f["status"] == "warn")
-            paras = f"<p>We ran {len(self.findings)} checks across search, answers, AI readiness, off-site presence and real AI answers. {fails} are problems and {warns} need attention.</p>"
-        strengths = n.get("strengths") or [f["title"] for f in self.findings if f["status"] == "pass" and SEVERITY_WEIGHT[f["severity"]] >= 6][:4]
-        top = self.actions[:4]
-        return f"""<section><h2>Summary</h2>
-  {f'<div class="headline">{E(n["headline"])}</div>' if n.get('headline') else ''}
-  {paras}
-  <div class="cols">
-    <div class="card"><h4>What's working</h4><ul>{''.join(f'<li>{E(x)}</li>' for x in strengths) or '<li>Too early to say.</li>'}</ul></div>
-    <div class="card"><h4>Biggest opportunities</h4><ul>{''.join(f'<li><b>{E(a["title"])}</b><br><span class="muted small">{E(a["why"])}</span></li>' for a in top)}</ul></div>
-  </div>
-  {f'<p class="muted small" style="margin-top:6mm">{E(n["notes_for_owner"])}</p>' if n.get('notes_for_owner') else ''}
-</section>"""
-
-    def scorecards(self):
-        rows = []
-        for p, x in self.scores["pillars"].items():
-            c = x.get("counts", {})
-            sc = x["score"]
-            status = {"no website": "No website yet", "not measured": "Not measured"}.get(x["status"], "")
-            rows.append(f"""<div class="pillar avoid"><div><div class="name">{E(x['name'])}</div><div class="desc">{E(PILLAR_DESC[p])}</div></div>
-  <div><div class="bar"><i style="width:{sc or 0}%;background:{color_for(sc)}"></i></div>
-  <div class="counts">{E(status) if status else f"{c.get('pass', 0)} good · {c.get('warn', 0)} need attention · {c.get('fail', 0)} problems" + (f" · {c.get('unknown')} not checked" if c.get('unknown') else '')}</div></div>
-  <div class="sc" style="color:{color_for(sc)}">{sc if sc is not None else '—'}</div></div>""")
-        ov = self.scores["overall"]
-        note = f'<p class="muted small" style="margin-top:4mm">Not measured in this audit: {", ".join(self.scores["pillars"][p]["name"] for p in ov["partial"])}. The overall score uses the rest.</p>' if ov["partial"] else ""
-        return f"""<section class="flow"><h2>Scorecard</h2>
-  <p class="muted">Each area is scored 0-100 from weighted checks: serious problems count more than minor ones. The overall score weights search 25%, answers 15%, AI readiness 20%, off-site presence 20% and measured AI visibility 20%.</p>
-  {''.join(rows)}{note}</section>"""
-
-    def ai_section(self):
-        ai = self.scores["ai"]
-        by = {(a["engine"], a["qid"]): effective(a, self.review) for a in self.ment["answers"]}
-        engines = list(ai.get("engines", {}).keys())
-        cards = "".join(f"""<div class="engine"><div class="e">{ENGINE_NAMES.get(e, e)}</div>
-  <div class="big">{v['unbranded_named']}/{v['unbranded']}</div><div class="small muted">recommendation questions where you were named</div>
-  <div class="small" style="margin-top:2mm">Your site cited: <b>{v['cited']}×</b></div></div>""" for e, v in ai.get("engines", {}).items())
-        head = "".join(f'<th class="c">{ENGINE_NAMES.get(e, e)}</th>' for e in engines)
-        rows = []
-        for q in self.queries:
-            cells = []
-            for e in engines:
-                a = by.get((e, q["id"]))
-                acc = self.review.get((e, q["id"]), {}).get("accuracy")
-                if not a:
-                    cells.append('<td class="c muted">—</td>')
-                elif q["kind"] not in UNBRANDED and acc in ACCURACY_CELL:
-                    cls, label = ACCURACY_CELL[acc]
-                    cells.append(f'<td class="c"><span class="{cls} small">{label}</span></td>')
-                elif a["mentioned"]:
-                    rank = f" #{a['rank']}" if a["rank"] and q["kind"] in UNBRANDED else ""
-                    cells.append(f'<td class="c"><span class="yes">✓{rank}</span></td>')
-                else:
-                    cells.append('<td class="c"><span class="no">✗</span></td>')
-            rows.append(f'<tr><td>{E(q["text"])}</td><td><span class="tag kind">{E(KIND_NAMES.get(q["kind"], q["kind"]))}</span></td>{"".join(cells)}</tr>')
-
-        # quoted answers: prefer the excerpts chosen during review; otherwise the sentence that names the business
-        variants = self.ment.get("variants", [])
-        blocks = []
-        for q in self.queries:
-            quotes = []
-            for e in engines:
-                a = by.get((e, q["id"]))
-                if not a:
-                    continue
-                rv = self.review.get((e, q["id"]), {})
-                text = clean_md(rv.get("excerpt") or "") or excerpt_for(load_answer_body(self.d, a["file"]), variants)
-                if not text:
-                    continue
-                comp = rv.get("competitors") or []
-                acc = rv.get("accuracy")
-                if q["kind"] not in UNBRANDED and acc in ACCURACY_CELL:
-                    verdict = ACCURACY_CELL[acc][1][2:]
-                elif a["mentioned"]:
-                    verdict = "named you" + (f" #{a['rank']}" if a["rank"] else "")
-                else:
-                    verdict = "did not name you"
-                errs = "".join(f"<li>{E(x)}</li>" for x in rv.get("errors") or [])
-                quotes.append(f'<div class="quote">“{E(text)}”<span class="src">{ENGINE_NAMES.get(e, e)} · {E(verdict)}'
-                              f'{" · recommended: " + E(", ".join(comp[:4])) if comp and q["kind"] in UNBRANDED else ""}</span>'
-                              f'{f"<ul class=errs>{errs}</ul>" if errs else ""}</div>')
-            if quotes:
-                blocks.append(f'<div class="qblock"><div class="q">“{E(q["text"])}” <span class="tag kind">{E(KIND_NAMES.get(q["kind"], q["kind"]))}</span></div>{"".join(quotes)}</div>')
-        comp = ai.get("top_competitors") or []
-        comp_html = ""
-        if comp:
-            comp_html = ('<h3>Who AI recommends instead</h3><table><tr><th>Business</th><th class="c">Times recommended</th></tr>'
-                         + "".join(f'<tr><td>{E(n)}</td><td class="c">{c}</td></tr>' for n, c in comp[:8]) + "</table>")
-        take = f'<div class="headline">{E(self.narr["ai_takeaway"])}</div>' if self.narr.get("ai_takeaway") else ""
-        sov = f' Share of voice against the competitors they named: <b>{ai["share_of_voice"]}%</b>.' if ai.get("share_of_voice") is not None else ""
-        return f"""<section><h2>What AI says about you</h2>
-  {take}
-  <p>We asked ChatGPT, Gemini and Claude the questions a real customer would ask, each in a fresh private chat with web search on, and recorded every answer.
-  You were named in <b>{ai.get('unbranded_named')} of {ai.get('unbranded_total')}</b> answers to recommendation-style questions.{sov}</p>
-  <div class="engine-cards">{cards}</div>
-  <table><tr><th>Question asked</th><th>Type</th>{head}</tr>{''.join(rows)}</table>
-  <p class="muted small" style="margin-top:2mm">Recommendation questions: ✓ named (#position in the list) · ✗ not named. Questions that name you: whether the answer got your facts right. AI answers change from day to day and by location; this is a snapshot from {E(self.find['generated'])}.</p>
-  {comp_html}
-  <h3>In their own words</h3>{''.join(blocks)}
-</section>"""
-
-    def match_cell(self, x, ok_phone):
-        if not x.get("found"):
+    def answer_excerpt(self, engine, qid):
+        """The sentence that names the business, or the opening of the answer."""
+        a = next((x for x in (self.ment or {}).get("answers", []) if x["engine"] == engine and x["qid"] == qid), None)
+        if not a:
             return ""
-        if x.get("mismatch") or not ok_phone:
-            return "<span class=no>" + E(x.get("mismatch") or "phone differs") + "</span>"
-        if not any(x.get(k) for k in ("name", "address", "phone")):
-            return '<span class="muted">not checked</span>'  # nothing recorded to compare
-        return "<span class=yes>matches</span>"
+        return excerpt_for(load_answer_body(self.d, a["file"]), (self.ment or {}).get("variants", []))
 
-    def presence_section(self):
-        rows = []
-        phones = known_phones(self.biz)
-        for x in self.pres.get("sources", []):
-            ok_phone = (not x.get("phone")) or not phones or digits(x["phone"]) in phones
-            rows.append(f'<tr><td>{E(x["source"])}</td><td class="c">{"<span class=yes>✓</span>" if x.get("found") else "<span class=no>✗</span>"}</td>'
-                        f'<td>{E(str(x.get("rating") or ""))}{"★" if x.get("rating") else ""}</td><td class="c">{E(str(x.get("reviews") or ""))}</td>'
-                        f'<td>{self.match_cell(x, ok_phone)}</td></tr>')
-        ments = self.pres.get("mentions", [])
-        mhtml = ("<h3>Mentioned elsewhere</h3><ul>" + "".join(f'<li><b>{E(m.get("where", ""))}</b>: {E(m.get("summary") or m.get("url") or "")}</li>' for m in ments) + "</ul>") if ments else \
-            "<h3>Mentioned elsewhere</h3><p>We found no third-party articles, roundups or discussions mentioning the business. AI engines lean on exactly these sources.</p>"
-        return f"""<section><h2>Off-site presence</h2>
-  <p>AI assistants and Google build their picture of a business from listings, reviews and mentions across the web, not only from its website. Here's what we found.</p>
-  <table><tr><th>Where</th><th class="c">Listed</th><th>Rating</th><th class="c">Reviews</th><th>Details match</th></tr>{''.join(rows)}</table>
-  {mhtml}</section>"""
-
-    def findings_section(self):
-        out = ["<section><h2>What we found</h2><p class=\"muted\">Problems and items that need attention, most important first. Checks that passed are listed in the technical report.</p>"]
-        for pillar in ("SEO", "AEO", "GEO", "PRESENCE", "AI"):
-            fs = [f for f in self.findings if f["pillar"] == pillar and f["status"] in ("fail", "warn") and SEVERITY_WEIGHT[f["severity"]] > 0]
-            if not fs:
-                continue
-            out.append(f'<h3>{E(self.scores["pillars"][pillar]["name"])}</h3>')
-            for f in fs:
-                out.append(f"""<div class="finding"><div class="t"><span class="tag {f['status']}">{STATUS_WORD[f['status']]}</span> {E(f['title'])}</div>
-  <div class="row"><b>Found</b><span>{E(f['evidence'])}</span></div>
-  <div class="row"><b>Why</b><span>{E(f['why'])}</span></div>
-  <div class="row"><b>Fix</b><span>{E(f['fix'])}</span></div></div>""")
-        unk = [f for f in self.findings if f["status"] == "unknown"]
-        if unk:
-            out.append(f'<p class="muted small" style="margin-top:4mm">Not checked this time: {E(", ".join(f["title"] for f in unk))}.</p>')
-        out.append("</section>")
-        return "".join(out)
-
-    def plan_section(self):
-        rows = "".join(f'<tr><td>{i}</td><td><b>{E(a["title"])}</b><br><span class="muted small">{E(a.get("why", ""))}</span></td>'
-                       f'<td>{E(a["impact"])}</td><td>{E(a["effort"])}</td></tr>' for i, a in enumerate(self.actions, 1))
-        road = "".join(f'<div class="card"><h4>{label}</h4><ul>{"".join(f"<li>{E(x)}</li>" for x in self.road.get(k, [])) or "<li>—</li>"}</ul></div>'
-                       for k, label in (("30", "First 30 days"), ("60", "Days 31-60"), ("90", "Days 61-90")))
-        return f"""<section><h2>Action plan</h2>
-  <table><tr><th>#</th><th>Action</th><th>Impact</th><th>Effort</th></tr>{rows}</table>
-  <h3 style="margin-top:8mm">Roadmap</h3><div class="road">{road}</div></section>"""
-
-    def glossary(self):
-        br = self.brand
-        contact = " · ".join(x for x in (br.get("agency_name"), br.get("email"), br.get("phone"), br.get("website")) if x)
-        return f"""<section><h2>Glossary &amp; method</h2><dl class="gloss">{''.join(f'<dt>{E(t)}</dt><dd>{E(d)}</dd>' for t, d in GLOSSARY)}</dl>
-  <h3 style="margin-top:7mm">How this audit was done</h3>
-  <p>The website was crawled the way search engines and AI crawlers see it, with and without JavaScript, and checked against {len(self.findings)} rules covering technical SEO, content structure, structured data and AI crawler access. Listings and mentions were looked up by hand. AI answers were collected from ChatGPT, Gemini and Claude in private chats with web search on.</p>
-  <p class="muted small">AI answers vary between runs, days and locations. Google AI Overviews were not part of this audit. Findings reflect the site on {E(self.find['generated'])}.</p>
-  {f'<p style="margin-top:8mm"><b>Questions about this report?</b> {E(contact)}</p>' if contact else ''}</section>"""
+    def html(self):
+        tpl = open(os.path.join(HERE, "templates", "client.html"), encoding="utf-8").read()
+        css = open(os.path.join(HERE, "templates", "brief.css"), encoding="utf-8").read()
+        return brief.render(self, tpl, css)
 
 
 def main():
@@ -457,6 +216,17 @@ def main():
     hp = os.path.join(d, "report.html")
     with open(hp, "w", encoding="utf-8") as f:
         f.write(r.html())
+    if not r.brand.get("agency_name"):
+        print("No config/brand.json (or no agency_name in it): the client brief is unbranded. See SKILL.md step 0.")
+    elif not any(r.brand.get(k) for k in ("website", "email", "phone")):
+        print("config/brand.json has no website, email or phone: the brief's back page shows no contact details.")
+    if r.jargon:
+        print(f"\nPlain-language check: {len(r.jargon)} technical term(s) in the client brief. Rewrite them in narrative.json "
+              "(quoted AI answers are exempt):")
+        for term, tip, ctx in r.jargon:
+            print(f"  '{term}' → {tip}\n      {ctx}")
+    else:
+        print("Plain-language check: no technical terms in the client brief.")
     print(f"Wrote {os.path.join(d, 'report.md')} and {hp}")
     if "--no-pdf" not in sys.argv:
         pdf = html_to_pdf(hp, os.path.join(d, "report.pdf"))

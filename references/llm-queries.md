@@ -100,7 +100,7 @@ JSON.stringify([...new Set([...document.querySelectorAll('main a[href^="http"]')
 ```
 
 Gemini's source chips are buttons, not links. Write the source names shown under the answer
-into `mode` (for example `sources shown: vanrehab.com, ClinicFinder.ca`) so a citation of the
+into `mode` (for example `sources shown: smiledentalsurrey.ca, Yelp`) so a citation of the
 client's site still counts in your review.
 
 **Tabs.** At the end, close all the tabs you opened in one `browser_batch` of

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -54,7 +55,29 @@ AI_BOTS = [
     {"token": "Amazonbot", "vendor": "Amazon", "kind": "search", "severity": "low", "ua": None},
 ]
 
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+def find_chrome():
+    """Google Chrome or Chromium for rendering and PDFs. Set CHROME_PATH to use a specific binary."""
+    env = os.environ.get("CHROME_PATH")
+    if env and os.path.exists(env):
+        return env
+    candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
+CHROME = find_chrome()
 
 _last_hit = {}
 _ssl_ctx = ssl.create_default_context()
@@ -187,7 +210,7 @@ def fetch(url, ua=BROWSER_UA, timeout=25, cache_dir=None, method="GET", delay=0.
 
 
 def chrome_available():
-    return os.path.exists(CHROME)
+    return bool(CHROME) and os.path.exists(CHROME)
 
 
 def render_dom(url, timeout=45):
@@ -207,7 +230,7 @@ def render_dom(url, timeout=45):
 
 def html_to_pdf(html_path, pdf_path, timeout=90):
     if not chrome_available():
-        raise RuntimeError("Google Chrome not found at " + CHROME)
+        raise RuntimeError("Google Chrome or Chromium not found; install one or set CHROME_PATH")
     with tempfile.TemporaryDirectory() as profile:
         cmd = [CHROME, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={profile}",
                "--no-pdf-header-footer", "--virtual-time-budget=5000",

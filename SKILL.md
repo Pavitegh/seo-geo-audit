@@ -30,7 +30,8 @@ with you.
 ## Where things go
 
 Scripts live in this skill's `scripts/` folder. They use only Python's standard library and
-the installed Google Chrome. Output goes in the current project, never inside the skill:
+an installed Google Chrome or Chromium (found automatically; set `CHROME_PATH` to point at
+another one). Output goes in the current project, never inside the skill:
 
 ```
 <project>/audits/<business-slug>/<YYYY-MM-DD>/
@@ -48,7 +49,7 @@ the installed Google Chrome. Output goes in the current project, never inside th
   scores.json        pillar and overall scores   (score.py)
   narrative.json     plain-English layer         (you)
   report.md          technical report            (report.py)
-  report.pdf         client report               (report.py)
+  report.pdf         client brief, branded       (report.py + brief.py)
 ```
 
 A dated folder per run means a re-audit can sit next to the first one.
@@ -62,9 +63,10 @@ sandbox is blocking the network; rerun it with the sandbox disabled.
 ### 0. Brand (first run only)
 
 If `config/brand.json` doesn't exist in the skill folder, ask the user for the agency name,
-website, email, phone, an optional logo file and brand colours. Write it from
-`config/brand.example.json`; the logo goes in `config/` too. Every client PDF uses it. It's
-git-ignored, so it stays local.
+a one-line "about", website, email, phone, an optional logo file and the two brand colours
+(`ink`, `accent`). Write it from `config/brand.example.json`; the logo goes in `config/`
+too. Every client brief uses it, and the back page shows the contact details. If they're
+empty, tell the user before sending a brief. The file is git-ignored, so it stays local.
 
 ### 1. Intake → business.json
 
@@ -155,14 +157,24 @@ python3 scripts/score.py <dir>
 
 ### 7. Narrative and report
 
-Write `narrative.json` following `references/report-client.md`, then:
+The client gets a short branded brief, not the technical report: about 7 pages that let the
+findings do the persuading, with no prices, pitch or call to action. Write `narrative.json`
+following `references/report-client.md` (headline, three key points, featured AI answers,
+root causes, priorities, closing quote), then:
 
 ```bash
 python3 scripts/report.py <dir>
 ```
 
-Look at the PDF before handing it over. Convert a few pages to images and check that the
-cover, the AI page and the action plan read well and that nothing is cut off between pages.
+`report.py` ends with a plain-language check of the client brief. Rewrite every term it
+lists in `narrative.json` and run it again until it reports none: the brief is read by
+business owners, and one stray "JavaScript" or "structured data" makes it feel like it
+wasn't written for them.
+
+Look at the PDF before handing it over:
+`python3 scripts/pdf_pages.py <dir>/report.pdf <scratch dir>` turns each page into an image to
+read. Check that the cover number reads instantly, the three chat cards fit on their page,
+nothing is split between pages, and every name and number matches the answer files.
 Then open it for the user (`open <dir>/report.pdf`, or send the file).
 
 ### 8. Tell the user
@@ -193,5 +205,5 @@ and setup skills.
 - `references/ai-crawlers.md`: AI bots, what each controls, which engine reads which index.
 - `references/llm-queries.md`: question design, running the engines, answer and review format.
 - `references/presence.md`: listings, mentions, index checks; the no-website path.
-- `references/report-client.md`: narrative.json and how to write for business owners.
+- `references/report-client.md`: the client brief's pages, voice and narrative.json fields.
 - `references/scoring.md`: weights and formulas.
