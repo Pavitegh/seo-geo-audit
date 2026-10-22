@@ -1,0 +1,8 @@
+__pycache__/
+.DS_Store
+.cache/
+config/brand.json
+config/*.png
+config/*.jpg
+config/*.svg
+!config/brand.example.json
